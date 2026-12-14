@@ -91,6 +91,8 @@ int main(int argc, char* argv[]){
         budget += 70224;
         while(budget > 0){
             int elapsed = pattern ? 4 : cpu.step();
+            // Keep polling host events each frame while the emulated clocks are stopped.
+            if(!pattern && cpu.isStopped()){ budget = 0; break; }
             if(elapsed <= 0){ std::cerr << "CPU returned invalid timing\n"; return 1; }
             mmu.updateTimer(elapsed);
             apu.update(elapsed);

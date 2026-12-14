@@ -13,6 +13,11 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     save_ready = false;
     ram_dirty = false;
     ram_data.clear();
+    rom_data.clear();
+    rom_banks = ram_size = 0;
+    has_ram = has_battery = ram_enabled = false;
+    type = ROM_ONLY;
+    title.clear();
     std::ifstream file(filepath, std::ios::binary);
     if(!file.is_open()){
         std::cerr << "Failed to open ROM: " << filepath << std::endl;
@@ -21,11 +26,19 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     
     // Read entire file
     file.seekg(0, std::ios::end);
-    size_t file_size = file.tellg();
+    auto end = file.tellg();
+    if(end < 0x150 || end > 8 * 1024 * 1024){
+        std::cerr << "Invalid ROM file size: " << filepath << '\n';
+        return false;
+    }
+    size_t file_size = static_cast<size_t>(end);
     file.seekg(0, std::ios::beg);
     
     rom_data.resize(file_size);
-    file.read(reinterpret_cast<char*>(rom_data.data()), file_size);
+    if(!file.read(reinterpret_cast<char*>(rom_data.data()), file_size)){
+        std::cerr << "Failed to read complete ROM: " << filepath << '\n';
+        return false;
+    }
     file.close();
     
     if(rom_data.size() < 0x150){
@@ -45,10 +58,19 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     // Cartridge type at 0x147
     uint8_t type_byte = rom_data[0x147];
     type = parseCartridgeType(type_byte);
+    if(type != ROM_ONLY && type != ROM_RAM && type != ROM_RAM_BATTERY &&
+       !isMBC1() && !isMBC2() && !isMBC3() && !isMBC5()){
+        std::cerr << "Unsupported cartridge controller: " << static_cast<int>(type_byte) << '\n';
+        return false;
+    }
     
     // ROM size at 0x148(in 16KB banks)
     uint8_t rom_size_byte = rom_data[0x148];
     rom_banks = parseRomSize(rom_size_byte);
+    if(!rom_banks || rom_data.size() < static_cast<size_t>(rom_banks) * 0x4000){
+        std::cerr << "Invalid ROM size code or truncated cartridge image\n";
+        return false;
+    }
     
     // RAM size at 0x149
     uint8_t ram_size_byte = rom_data[0x149];
@@ -64,6 +86,12 @@ bool Cartridge::loadFromFile(const std::string& filepath){
                type_byte == 0x0C || type_byte == 0x0D || type_byte == 0x10 || type_byte == 0x12 ||
                type_byte == 0x13 || type_byte == 0x1A || type_byte == 0x1B || type_byte == 0x1D || type_byte == 0x1E);
     
+    if(isMBC2()){
+        // MBC2 has 512 built-in nibbles; the header RAM size is ignored.
+        has_ram = true;
+        ram_size = 512;
+    }
+
     // Allocate RAM
     if(has_ram && ram_size > 0){
         ram_data.resize(ram_size, 0);
@@ -72,6 +100,9 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     // Initialize banking
     current_rom_bank = 1;
     current_ram_bank = 0;
+    mbc1_upper = 0;
+    mbc1_mode = false;
+    rumble_active = false;
     ram_enabled = type == ROM_RAM || type == ROM_RAM_BATTERY;
     std::error_code path_error;
     auto rom_path = std::filesystem::absolute(filepath, path_error);
@@ -93,13 +124,15 @@ bool Cartridge::loadFromFile(const std::string& filepath){
         case MBC1: std::cout << "(MBC1)"; break;
         case MBC1_RAM: std::cout << "(MBC1+RAM)"; break;
         case MBC1_RAM_BATTERY: std::cout << "(MBC1+RAM+Battery)"; break;
+        case MBC2: std::cout << "(MBC2)"; break;
+        case MBC2_BATTERY: std::cout << "(MBC2+Battery)"; break;
         case MBC3: std::cout << "(MBC3)"; break;
         case MBC3_RAM: std::cout << "(MBC3+RAM)"; break;
         case MBC3_RAM_BATTERY: std::cout << "(MBC3+RAM+Battery)"; break;
         case MBC5: std::cout << "(MBC5)"; break;
         case MBC5_RAM: std::cout << "(MBC5+RAM)"; break;
         case MBC5_RAM_BATTERY: std::cout << "(MBC5+RAM+Battery)"; break;
-        default: std::cout << "(Unknown)"; break;
+        default: std::cout << (isMBC3() ? "(MBC3+RTC)" : isMBC5() ? "(MBC5+Rumble)" : "(ROM+RAM)"); break;
     }
     std::cout << std::endl;
     
@@ -130,10 +163,11 @@ int Cartridge::parseRomSize(uint8_t rom_size_byte){
         case 0x05: return 64;     // 1MB
         case 0x06: return 128;    // 2MB
         case 0x07: return 256;    // 4MB
+        case 0x08: return 512;    // 8MB
         case 0x52: return 72;     // 1.1MB 
         case 0x53: return 80;     // 1.2MB 
         case 0x54: return 96;     // 1.5MB
-        default: return 2;
+        default: return 0;
     }
 }
 
@@ -149,122 +183,109 @@ Cartridge::RamSize Cartridge::parseRamSize(uint8_t ram_size_byte){
     }
 }
 
+bool Cartridge::isMBC1() const { return type >= MBC1 && type <= MBC1_RAM_BATTERY; }
+bool Cartridge::isMBC2() const { return type == MBC2 || type == MBC2_BATTERY; }
+bool Cartridge::isMBC3() const { return type >= MBC3_TIMER_BATTERY && type <= MBC3_RAM_BATTERY; }
+bool Cartridge::isMBC5() const { return type >= MBC5 && type <= MBC5_RUMBLE_RAM_BATTERY; }
+bool Cartridge::hasRumble() const { return type >= MBC5_RUMBLE && type <= MBC5_RUMBLE_RAM_BATTERY; }
+
+int Cartridge::maskRomBank(int bank) const {
+    // Unconnected upper address lines are ignored, rather than clamping to the
+    // final bank. For non-power-of-two images, unmapped holes return FF.
+    int lines = 1;
+    while(lines < rom_banks) lines <<= 1;
+    return bank & (lines - 1);
+}
+
+int Cartridge::getCurrentRomBank() const {
+    int bank = current_rom_bank;
+    if(isMBC1()) bank |= mbc1_upper << 5;
+    if(type == ROM_ONLY || type == ROM_RAM || type == ROM_RAM_BATTERY) bank = 1;
+    return maskRomBank(bank);
+}
+
+int Cartridge::getCurrentRamBank() const {
+    int bank = isMBC1() ? (mbc1_mode ? mbc1_upper : 0) : current_ram_bank;
+    if(isMBC3() && bank > 3) return bank; // RTC/unimplemented selectors aren't SRAM.
+    int banks = (ram_size + 0x1FFF) / 0x2000;
+    return banks ? bank & (banks - 1) : 0;
+}
+
 uint8_t Cartridge::readRomByte(uint16_t address) const {
-    if(address < 0x4000){
-        // Bank 0 (fixed)
-        return rom_data[address];
-    } else if(address < 0x8000){
-        // Switchable bank(0x4000-0x7FFF)
-        // Map to correct bank
-        uint32_t bank_offset = static_cast<uint32_t>(current_rom_bank) * 0x4000;
-        uint32_t rom_address = bank_offset + (address - 0x4000);
-        
-        if(rom_address < rom_data.size()){
-            return rom_data[rom_address];
-        }
-        return 0xFF;
-    }
-    return 0xFF;
+    if(address >= 0x8000 || rom_banks == 0) return 0xFF;
+    int bank = address < 0x4000 ?
+        (isMBC1() && mbc1_mode ? maskRomBank(mbc1_upper << 5) : 0) : getCurrentRomBank();
+    size_t offset = static_cast<size_t>(bank) * 0x4000 + (address & 0x3FFF);
+    return bank < rom_banks && offset < rom_data.size() ? rom_data[offset] : 0xFF;
 }
 
 void Cartridge::writeRomByte(uint16_t address, uint8_t value){
-    // Writes to ROM area are used for bank switching(MBC1, MBC3, MBC5)
-    // These don't actually write to ROM, they control bank switching
-    
-    if(type == MBC1 || type == MBC1_RAM || type == MBC1_RAM_BATTERY){
-        if(address >= 0x2000 && address < 0x4000){
-            // ROM bank select(lower 5 bits)
-            int bank = value & 0x1F;
-            if(bank == 0) bank = 1;  // Bank 0 is invalid, use 1
-            setRomBank(bank);
-        } else if(address >= 0x4000 && address < 0x6000){
-            // RAM bank select or upper ROM bank bits
-            setRamBank(value & 0x03);
-        } else if(address >= 0x6000 && address < 0x8000){
-            // Banking mode select
-            // 0 = ROM banking, 1 = RAM banking
+    if(address >= 0x8000 || type == ROM_ONLY || type == ROM_RAM || type == ROM_RAM_BATTERY) return;
+    if(isMBC2()){
+        if(address < 0x4000){
+            if(address & 0x100) setRomBank(value);
+            else ram_enabled = (value & 15) == 10;
         }
-    } else if(type == MBC3 || type == MBC3_RAM || type == MBC3_RAM_BATTERY){
-        if(address >= 0x2000 && address < 0x4000){
-            // ROM bank select
-            int bank = value & 0x7F;
-            if(bank == 0) bank = 1;
-            setRomBank(bank);
-        } else if(address >= 0x4000 && address < 0x6000){
-            // RAM bank or RTC select
-            setRamBank(value & 0x0F);
-        } else if(address >= 0x6000 && address < 0x8000){
-            // Latch clock data(RTC not implemented)
-        }
-    } else if(type == MBC5 || type == MBC5_RAM || type == MBC5_RAM_BATTERY){
-        if(address >= 0x2000 && address < 0x3000){
-            // Low 8 bits of ROM bank
-            setRomBank(value);
-        } else if(address >= 0x3000 && address < 0x4000){
-            // High bit of ROM bank(bit 0)
-            int current_low = current_rom_bank & 0xFF;
-            setRomBank(current_low | ((value & 0x01) << 8));
-        } else if(address >= 0x4000 && address < 0x6000){
-            // RAM bank select
-            setRamBank(value & 0x0F);
+        return;
+    }
+    if(address < 0x2000){ ram_enabled = (value & 15) == 10; return; }
+    if(isMBC1()){
+        if(address < 0x4000) setRomBank(value);
+        else if(address < 0x6000) mbc1_upper = value & 3;
+        else mbc1_mode = value & 1;
+    } else if(isMBC3()){
+        if(address < 0x4000) setRomBank(value);
+        else if(address < 0x6000) setRamBank(value);
+        // RTC latching is not implemented. RTC selections never alias SRAM.
+    } else if(isMBC5()){
+        if(address < 0x3000) setRomBank((current_rom_bank & 0x100) | value);
+        else if(address < 0x4000) setRomBank((current_rom_bank & 0xFF) | ((value & 1) << 8));
+        else if(address < 0x6000){
+            rumble_active = hasRumble() && (value & 8);
+            setRamBank(value);
         }
     }
-    
-    if(type != ROM_ONLY && type != ROM_RAM && type != ROM_RAM_BATTERY && address < 0x2000){
-        // RAM enable(all MBCs)
-        ram_enabled = (value & 0x0F) == 0x0A;
-    }
+}
+
+int Cartridge::ramOffset(uint16_t address) const {
+    if(!ram_enabled || ram_data.empty() || address < 0xA000 || address >= 0xC000) return -1;
+    if(isMBC2()) return address & 0x1FF;
+    if(isMBC3() && current_ram_bank > 3) return -1;
+    int offset = getCurrentRamBank() * 0x2000 + (address - 0xA000);
+    // Small RAM chips mirror the unconnected address bits within the window.
+    return offset & (ram_size - 1);
 }
 
 uint8_t Cartridge::readRamByte(uint16_t address) const {
-    if(!ram_enabled || ram_data.empty()){
-        return 0xFF;
-    }
-    
-    if(address >= 0xA000 && address < 0xC000){
-        uint16_t rel_address = address - 0xA000;
-        uint32_t ram_address = static_cast<uint32_t>(current_ram_bank) * 0x2000 + rel_address;
-        
-        if(ram_address < ram_data.size()){
-            return ram_data[ram_address];
-        }
-    }
-    return 0xFF;
+    int offset = ramOffset(address);
+    if(offset < 0) return 0xFF;
+    return isMBC2() ? 0xF0 | (ram_data[offset] & 15) : ram_data[offset];
 }
 
 void Cartridge::writeRamByte(uint16_t address, uint8_t value){
-    if(!ram_enabled || ram_data.empty()){
-        return;
-    }
-    
-    if(address >= 0xA000 && address < 0xC000){
-        uint16_t rel_address = address - 0xA000;
-        uint32_t ram_address = static_cast<uint32_t>(current_ram_bank) * 0x2000 + rel_address;
-        
-        if(ram_address < ram_data.size()){
-            if(ram_data[ram_address] != value){
-                ram_data[ram_address] = value;
-                ram_dirty = true;
-            }
-        }
+    int offset = ramOffset(address);
+    if(offset < 0) return;
+    if(isMBC2()) value &= 15;
+    if(ram_data[offset] != value){
+        ram_data[offset] = value;
+        ram_dirty = true;
     }
 }
 
 void Cartridge::setRomBank(int bank){
-    if(bank < 1) bank = 1;
-    if(bank >= rom_banks) bank = rom_banks - 1;
+    if(isMBC1()) bank &= 31;
+    else if(isMBC2()) bank &= 15;
+    else if(isMBC3()) bank &= 127;
+    else if(isMBC5()) bank &= 511;
+    else return;
+    if(!isMBC5() && bank == 0) bank = 1;
     current_rom_bank = bank;
 }
 
 void Cartridge::setRamBank(int bank){
-    if(bank < 0) bank = 0;
-    if(ram_size == 0) return;
-    
-    // Calculate max bank based on RAM size
-    int max_bank = (ram_size + 0x1FFF) / 0x2000;
-    if(bank >= max_bank) bank = max_bank - 1;
-    
-    current_ram_bank = bank;
+    if(isMBC1()) mbc1_upper = bank & 3;
+    else if(isMBC3()) current_ram_bank = bank & 255;
+    else if(isMBC5()) current_ram_bank = bank & (hasRumble() ? 7 : 15);
 }
 
 bool Cartridge::validateChecksum(){

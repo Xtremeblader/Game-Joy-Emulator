@@ -30,7 +30,7 @@ public:
     
     enum RamSize {
         RAM_NONE = 0,
-        RAM_2KB = 0x0800,      // MBC2(512 x 4-bit)
+        RAM_2KB = 0x0800,
         RAM_8KB = 0x2000,
         RAM_32KB = 0x8000,
         RAM_128KB = 0x20000,
@@ -63,8 +63,9 @@ public:
     void writeRamByte(uint16_t address, uint8_t value);
     
     // Bank control
-    int getCurrentRomBank() const { return current_rom_bank; }
-    int getCurrentRamBank() const { return current_ram_bank; }
+    int getCurrentRomBank() const;
+    int getCurrentRamBank() const;
+    bool isRumbleActive() const { return rumble_active; }
     void setRomBank(int bank);
     void setRamBank(int bank);
     void enableRam(bool enable){ ram_enabled = enable; }
@@ -82,16 +83,26 @@ private:
     
     // Cartridge info from header
     std::string title;
-    CartridgeType type;
-    int rom_banks;
-    int ram_size;
-    bool has_battery;
-    bool has_ram;
+    CartridgeType type = ROM_ONLY;
+    int rom_banks = 0;
+    int ram_size = 0;
+    bool has_battery = false;
+    bool has_ram = false;
     
     // Banking state
-    int current_rom_bank;
-    int current_ram_bank;
-    bool ram_enabled;
+    int current_rom_bank = 1;
+    int current_ram_bank = 0;
+    bool ram_enabled = false;
+    uint8_t mbc1_upper = 0;
+    bool mbc1_mode = false;
+    bool rumble_active = false;
+    bool isMBC1() const;
+    bool isMBC2() const;
+    bool isMBC3() const;
+    bool isMBC5() const;
+    bool hasRumble() const;
+    int maskRomBank(int bank) const;
+    int ramOffset(uint16_t address) const;
     
     // Helper methods
     CartridgeType parseCartridgeType(uint8_t type_byte);

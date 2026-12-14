@@ -1,12 +1,12 @@
 # Game Boy Emulator
 
-A C++ implementation of a Game Boy emulator, building a cycle-accurate CPU emulator with support for Game Boy hardware components.
+A C++ Game Boy emulator with instruction-level CPU timing, graphics, audio, controls, and battery saves. Hardware timing is still being refined.
 
 ## Project Status
 
 ### Completed ✓
 - **CPU Core**
-  - Z80-compatible instruction set (all 256 main opcodes)
+  - Game Boy SM83 instruction decoding
   - CB-prefixed opcodes (all 256 extended instructions)
   - Full flag system (Zero, Subtract, Half-Carry, Carry)
   - Interrupt handling (V-Blank, LCD STAT, Timer, Serial, Joypad)
@@ -28,9 +28,10 @@ A C++ implementation of a Game Boy emulator, building a cycle-accurate CPU emula
 
 - **Cartridge Support**
   - ROM-only cartridges
-  - MBC1 (Memory Bank Controller 1)
+  - MBC1 ROM/RAM banking modes and upper ROM bank bits
+  - MBC2 built-in nibble RAM and battery saves
   - MBC3 (with RTC support planned)
-  - MBC5
+  - MBC5 nine-bit ROM banking, RAM banking, and rumble-register decoding
   - Header parsing and validation
   - ROM and RAM banking
   - Battery-backed RAM loading, periodic saves, and shutdown saves
@@ -146,6 +147,27 @@ for the hardware reference.
 `make test` includes audio pitch/sample-rate and channel tests.
 `make test-audio-sdl` exercises the output stream with SDL's dummy audio driver.
 
+### Cartridge banking
+Supported controllers are ROM-only/ROM+RAM, standard MBC1, MBC2, MBC3 (RAM/ROM
+only), and MBC5, including their battery variants.
+
+- MBC1 implements both modes, bank-zero remapping, upper ROM bits, and four RAM
+  banks on standard small-ROM/32 KiB RAM cartridges.
+- MBC2 decodes address bit 8 for control writes and mirrors its 512 nibbles of
+  internal RAM throughout A000–BFFF; RAM reads return high bits set.
+- MBC5 supports all 512 ROM banks, including bank zero. Low/high ROM bank
+  writes preserve the other register. Rumble variants separate the motor bit
+  from the three RAM bank bits; host-controller vibration is not implemented.
+- Unconnected address bits mirror smaller ROM/RAM chips instead of selecting
+  the last bank. MBC3 RTC/unsupported selectors return FF and ignore writes,
+  rather than aliasing SRAM.
+
+Unsupported controller types and truncated ROM images produce explicit load
+errors. MBC1M multicarts, MBC30 extensions, and MBC3 RTC are not implemented.
+Unusual non-power-of-two ROM board wiring is not modeled; unmapped banks return
+FF. Header checksum validation is still pending. `make test` includes synthetic
+bank-signature and battery-save tests, without commercial ROM dependencies.
+
 ### Battery saves
 Use the game's own SAVE command first (for example, SAVE in Pokémon's menu).
 Battery-backed cartridge RAM is restored automatically on launch from a raw
@@ -163,8 +185,8 @@ flush. Save failures are reported; malformed or unreadable existing saves
 stop ROM loading instead of being overwritten. The ROM directory must be
 writable. Save files and temporary save files are ignored by Git.
 
-RTC state and unsupported cartridge controllers (including MBC2) are not
-persisted. Avoid running two instances with the same ROM/save path at once.
+MBC2 saves contain 512 bytes, one RAM nibble in the low four bits of each byte.
+RTC state is not persisted. Avoid running two instances with the same ROM/save path at once.
 A forced kill can lose changes since the last periodic save.
 
 ### CPU HALT and interrupt timing
@@ -247,7 +269,7 @@ g++ -std=c++17 test_rom_loading.cpp MMU.cpp Cartridge.cpp PPU.cpp Joypad.cpp Tim
 
 ```
 gb_emulatorproj/
-├── CPU.cpp/h          # Z80 CPU core with instruction set
+├── CPU.cpp/h          # SM83 CPU core with instruction set
 ├── MMU.cpp/h          # Memory management unit
 ├── Cartridge.cpp/h    # Cartridge/ROM loading and banking
 ├── PPU.cpp/h          # Graphics processor (partial)
@@ -261,10 +283,10 @@ gb_emulatorproj/
 ## Architecture Notes
 
 ### CPU Implementation
-- Full Z80 instruction decode and execution
+- SM83 instruction decode and execution
 - Proper flag handling for all arithmetic operations
 - Support for all addressing modes
-- Cycle-accurate timing
+- Instruction-level timing; hardware edge cases remain
 
 ### Memory Model
 - Linear 16-bit address space
@@ -275,9 +297,12 @@ gb_emulatorproj/
 - Five interrupt types with priority handling
 - Interrupt Master Enable (IME) flag
 - EI takes effect after the following instruction completes
+- Signed SP arithmetic, POP AF flag masking, and BCD adjustment have focused regression tests
+- Normal DMG STOP consumes its padding byte, resets DIV, and pauses hardware clocks until a selected joypad input is pressed
 
 ## Known Limitations
 - Graphics timing and bus-access restrictions are simplified
+- STOP uses instruction-level timing; unusual STOP entry conditions and CGB speed switching are not modeled
 - Audio hardware quirks and analog filtering are simplified
 - Limited game compatibility (mainly CPU-focused)
 - No save state support

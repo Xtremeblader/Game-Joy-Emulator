@@ -14,7 +14,8 @@ headless: emulator-headless
 emulator-headless: main.cpp Display.cpp AudioOutput.cpp $(CORE) $(HEADERS)
 	$(CXX) $(CXXFLAGS) main.cpp Display.cpp AudioOutput.cpp $(CORE) -o $@
 
-test: test-graphics test-cpu-control test-pokemon-graphics test-input test-timer test-timer-bus test-halt test-battery test-audio
+test: test-cpu-flags test-graphics test-cpu-control test-pokemon-graphics test-input test-timer test-timer-bus test-halt test-battery test-audio test-banking
+	./test-cpu-flags
 	./test-graphics
 	./test-cpu-control
 	./test-pokemon-graphics
@@ -24,6 +25,7 @@ test: test-graphics test-cpu-control test-pokemon-graphics test-input test-timer
 	./test-halt
 	./test-battery
 	./test-audio
+	./test-banking
 
 test-graphics: test_graphics.cpp $(CORE) $(HEADERS)
 	$(CXX) $(CXXFLAGS) test_graphics.cpp $(CORE) -o $@
@@ -61,3 +63,9 @@ test-audio: test_audio.cpp $(CORE) $(HEADERS)
 test-audio-sdl: test_audio.cpp AudioOutput.cpp $(CORE) $(HEADERS)
 	$(CXX) $(CXXFLAGS) -DGB_WITH_SDL test_audio.cpp AudioOutput.cpp $(CORE) $$(pkg-config --cflags --libs sdl3) -o test-audio-sdl-bin
 	SDL_AUDIODRIVER=dummy ./test-audio-sdl-bin
+
+test-banking: test_banking.cpp Cartridge.cpp Cartridge.h
+	$(CXX) $(CXXFLAGS) test_banking.cpp Cartridge.cpp -o $@
+
+test-cpu-flags: test_cpu_flags.cpp $(CORE) $(HEADERS)
+	$(CXX) $(CXXFLAGS) test_cpu_flags.cpp $(CORE) -o $@

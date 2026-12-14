@@ -25,6 +25,11 @@ uint16_t CPU::fetchWord(){
 }
 
 int CPU::step(){
+    if(stopped){
+        // STOP wakes when a selected joypad input line goes low, independently of IE.
+        if((mmu.readByte(0xFF00) & 0x0F) == 0x0F) return 0;
+        stopped = false;
+    }
     if(halted){
         if(!(IE & IF & 0x1F)) return 4; // Peripherals keep receiving clock cycles.
         halted = false;
@@ -537,26 +542,28 @@ void CPU::ccf(){
     clearFlag(HALF_CARRY);
 }
 
+uint16_t CPU::addSignedSP(uint8_t immediate){
+    // Flags describe the low-byte unsigned addition, even for negative offsets.
+    AF.bytes.lo = 0;
+    if((SP & 0x0F) + (immediate & 0x0F) > 0x0F) setFlag(HALF_CARRY);
+    if((SP & 0xFF) + immediate > 0xFF) setFlag(CARRY);
+    int offset = immediate < 0x80 ? immediate : int(immediate) - 0x100;
+    return static_cast<uint16_t>(SP + offset);
+}
+
 void CPU::daa(){
-    // Decimal adjust after BCD arithmetic
     uint8_t correction = 0;
-    bool carry = false;
-    
-    if(getFlag(HALF_CARRY) || (AF.bytes.hi & 0x0F) > 0x09){
-        correction |= 0x06;
-    }
-    
-    if(getFlag(CARRY) || AF.bytes.hi > 0x99){
-        correction |= 0x60;
-        carry = true;
-    }
-    
+    bool carry = getFlag(CARRY);
     if(getFlag(SUBTRACT)){
+        if(getFlag(HALF_CARRY)) correction |= 0x06;
+        if(carry) correction |= 0x60;
         AF.bytes.hi -= correction;
     } else {
+        if(getFlag(HALF_CARRY) || (AF.bytes.hi & 0x0F) > 9) correction |= 0x06;
+        if(carry || AF.bytes.hi > 0x99){ correction |= 0x60; carry = true; }
         AF.bytes.hi += correction;
     }
-    
+
     if(carry){
         setFlag(CARRY);
     } else {
@@ -1109,7 +1116,11 @@ int CPU::execute(uint8_t opcode){
         case 0x0F: rrca(); return 4;                    // RRCA
         
         // 0x1x - Misc and 16-bit DE operations
-        case 0x10: return 4;                            // STOP
+        case 0x10:                                    // STOP (normal DMG behavior)
+            fetchByte(); // Consume the padding byte.
+            mmu.writeByte(0xFF04, 0);
+            stopped = true;
+            return 4;
         case 0x11: DE.reg = fetchWord(); return 12;    // LD DE,d16
         case 0x12: mmu.writeByte(DE.reg, AF.bytes.hi); return 8;   // LD(DE),A
         case 0x13: inc16(DE.reg); return 8;            // INC DE
@@ -1488,8 +1499,7 @@ int CPU::execute(uint8_t opcode){
         case 0xE6: and8(AF.bytes.hi, fetchByte()); return 8;       // AND d8
         case 0xE7: pushWord(PC); PC = 0x20; return 16;             // RST 20H
         case 0xE8: {                                                // ADD SP,r8
-            int8_t offset = (int8_t)fetchByte();
-            add16(SP, (uint16_t)(int16_t)offset);
+            SP = addSignedSP(fetchByte());
             return 16;
         }
         case 0xE9: PC = HL.reg; return 4;                          // JP(HL)
@@ -1507,28 +1517,14 @@ int CPU::execute(uint8_t opcode){
             AF.bytes.hi = mmu.readByte(0xFF00 + offset);
             return 12;
         }
-        case 0xF1: AF.reg = popWord(); return 12;                  // POP AF
+        case 0xF1: AF.reg = popWord() & 0xFFF0; return 12;                  // POP AF
         case 0xF2: AF.bytes.hi = mmu.readByte(0xFF00 + BC.bytes.lo); return 8;  // LD A,(C)
         case 0xF3: disableInterrupts(); return 4;                  // DI
         case 0xF5: pushWord(AF.reg); return 16;                    // PUSH AF
         case 0xF6: or8(AF.bytes.hi, fetchByte()); return 8;        // OR d8
         case 0xF7: pushWord(PC); PC = 0x30; return 16;             // RST 30H
         case 0xF8: {                                                // LD HL,SP+r8
-            int8_t offset = (int8_t)fetchByte();
-            HL.reg = SP + (int16_t)offset;
-            clearFlag(ZERO);
-            clearFlag(SUBTRACT);
-            // Half-carry and carry set based on SP + offset
-            if(((SP & 0x0F) + (offset & 0x0F)) > 0x0F){
-                setFlag(HALF_CARRY);
-            } else {
-                clearFlag(HALF_CARRY);
-            }
-            if(((SP & 0xFF) + (uint8_t)offset) > 0xFF){
-                setFlag(CARRY);
-            } else {
-                clearFlag(CARRY);
-            }
+            HL.reg = addSignedSP(fetchByte());
             return 12;
         }
         case 0xF9: SP = HL.reg; return 8;                          // LD SP,HL

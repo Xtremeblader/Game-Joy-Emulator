@@ -69,3 +69,7 @@ include/external/
 
 /test-audio
 /test-audio-sdl-bin
+
+/test-banking
+
+/test-cpu-flags

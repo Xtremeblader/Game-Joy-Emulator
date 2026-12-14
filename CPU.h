@@ -13,7 +13,9 @@ union Register {
 class CPU {
 public:
     CPU(MMU& mmu_ref);
+    // Returns zero while STOP is waiting for input; peripherals must not advance.
     int step();
+    bool isStopped() const { return stopped; }
     
     // Public for testing
     Register AF;
@@ -59,6 +61,7 @@ private:
     MMU& mmu;
     
     uint8_t ime_scheduled;  // Instructions remaining before EI takes effect
+    bool stopped = false;
     bool halted = false;
     bool halt_bug = false;
     
@@ -87,6 +90,7 @@ private:
     void dec8(uint8_t& reg);
 
     // 16-bit Arithmetic Operations
+    uint16_t addSignedSP(uint8_t immediate);
     void add16(uint16_t& reg_pair, uint16_t value);
     void inc16(uint16_t& reg_pair);
     void dec16(uint16_t& reg_pair);
