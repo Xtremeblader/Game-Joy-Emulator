@@ -73,3 +73,6 @@ include/external/
 /test-banking
 
 /test-cpu-flags
+
+# Windows distribution packages
+/dist/

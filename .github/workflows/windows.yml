@@ -1,0 +1,25 @@
+name: Windows build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64 -DGB_FETCH_SDL=ON
+      - name: Build
+        run: cmake --build build/windows --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build/windows -C Release --output-on-failure
+      - name: Package
+        run: cmake --install build/windows --config Release --prefix dist/GameBoyEmulator
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameBoyEmulator-Windows-x64
+          path: dist/GameBoyEmulator/
+          if-no-files-found: error

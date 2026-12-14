@@ -7,6 +7,13 @@
 #include "APU.h"
 #include "AudioOutput.h"
 #include "Cartridge.h"
+#ifdef GB_WITH_SDL
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <atomic>
+#endif
+#include <filesystem>
+#include <sstream>
 #include <csignal>
 #include <chrono>
 #include <fstream>
@@ -19,10 +26,10 @@ volatile std::sig_atomic_t stop_requested = 0;
 void requestStop(int){ stop_requested = 1; }
 }
 
-int main(int argc, char* argv[]){
+int runEmulator(int argc, char* argv[]){
     bool headless = false, pattern = false, mute = false;
     unsigned long long limit = 0;
-    std::string rom = "Tetris (JUE) (V1.1) [!].gb", screenshot;
+    std::string rom, screenshot;
     try {
         for(int i = 1; i < argc; ++i){
             std::string arg = argv[i];
@@ -47,6 +54,40 @@ int main(int argc, char* argv[]){
         return 1;
     }
     if(headless && !limit) limit = 60;
+    Display display;
+    if(!headless && !display.open()){
+        std::cerr << "Display error: " << display.error() << '\n';
+        return 1;
+    }
+    if(!pattern && rom.empty()){
+#ifdef GB_WITH_SDL
+        if(!headless){
+            struct Selection {
+                std::string path, error;
+                std::atomic<bool> done{false};
+            } selection;
+            static const SDL_DialogFileFilter filters[] = {{"Game Boy ROM", "gb"}, {"All files", "*"}};
+            SDL_ShowOpenFileDialog([](void* data, const char* const* files, int){
+                auto& result = *static_cast<Selection*>(data);
+                if(!files) result.error = SDL_GetError();
+                else if(files[0]) result.path = files[0];
+                result.done.store(true);
+            }, &selection, nullptr, filters, 2, nullptr, false);
+            // The callback may run on another thread; keep its data alive until completion.
+            while(!selection.done.load()){ SDL_PumpEvents(); SDL_Delay(10); }
+            if(!selection.error.empty()){
+                std::cerr << "ROM picker failed: " << selection.error << '\n';
+                return 1;
+            }
+            if(selection.path.empty()) return 0; // Cancel.
+            rom = selection.path;
+        } else
+#endif
+        {
+            std::cerr << "Specify a ROM path or use --test-pattern.\n";
+            return 1;
+        }
+    }
     MMU mmu;
     CPU cpu(mmu);
     PPU ppu(mmu);
@@ -67,11 +108,6 @@ int main(int argc, char* argv[]){
     } else if(!mmu.loadCartridge(rom)) return 1;
     std::signal(SIGINT, requestStop);
     std::signal(SIGTERM, requestStop);
-    Display display;
-    if(!headless && !display.open()){
-        std::cerr << "Display error: " << display.error() << '\n';
-        return 1;
-    }
     AudioOutput audio;
     bool audio_enabled = !headless && !mute;
     if(audio_enabled && !audio.open()){
@@ -131,7 +167,7 @@ int main(int argc, char* argv[]){
     }
     if(mmu.getCartridge() && !mmu.getCartridge()->saveBattery()) return 1;
     if(!screenshot.empty()){
-        std::ofstream output(screenshot, std::ios::binary);
+        std::ofstream output(std::filesystem::u8path(screenshot), std::ios::binary);
         output << "P6\n160 144\n255\n";
         for(uint16_t color : ppu.getFramebuffer()){
             for(int shift : {10, 5, 0}){
@@ -142,4 +178,22 @@ int main(int argc, char* argv[]){
         if(!output){ std::cerr << "Failed to write screenshot\n"; return 1; }
     }
     std::cout << "Emulation stopped: " << frames << " host frames, " << cycles << " CPU clock cycles.\n";
+    return 0;
+}
+
+int main(int argc, char* argv[]){
+#if defined(_WIN32) && defined(GB_WITH_SDL)
+    // GUI builds have no console: retain stderr for a visible failure dialog.
+    std::ostringstream errors;
+    auto* previous = std::cerr.rdbuf(errors.rdbuf());
+#endif
+    int result;
+    try { result = runEmulator(argc, argv); }
+    catch(const std::exception& error){ std::cerr << error.what() << '\n'; result = 1; }
+#if defined(_WIN32) && defined(GB_WITH_SDL)
+    std::cerr.rdbuf(previous);
+    if(result != 0) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game Boy Emulator",
+        errors.str().empty() ? "The emulator could not start." : errors.str().c_str(), nullptr);
+#endif
+    return result;
 }

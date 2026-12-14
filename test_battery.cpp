@@ -4,7 +4,7 @@
 #include <cassert>
 #include <iostream>
 #include <vector>
-#include <unistd.h>
+#include "TestTempDirectory.h"
 namespace fs = std::filesystem;
 void rom(const fs::path& path, int type){
     std::vector<char> bytes(32768,0);
@@ -16,12 +16,10 @@ std::vector<char> read(const fs::path& p){
     return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};
 }
 int main(){
-    char pattern[]="/tmp/gb-battery-XXXXXX";
-    auto name=mkdtemp(pattern); assert(name);
-    fs::path dir(name), game=dir/"Test Game.gb", save=dir/"Test Game.sav";
+    fs::path dir=testTempDirectory("gb-battery-"), game=dir/fs::u8path("Test Pok\xC3\xA9mon.gb"), save=dir/fs::u8path("Test Pok\xC3\xA9mon.sav");
     rom(game,0x13);
     {
-        Cartridge c; assert(c.loadFromFile(game.string()));
+        Cartridge c; assert(c.loadFromFile(game.u8string()));
         assert(c.saveBattery() && !fs::exists(save));
         c.writeRomByte(0,0x0A);
         for(int bank=0;bank<4;bank++){
@@ -36,7 +34,7 @@ int main(){
         c.writeRamByte(0xA001,0x99); // Destructor flushes dirty RAM.
     }
     {
-        Cartridge c; assert(c.loadFromFile(game.string()));
+        Cartridge c; assert(c.loadFromFile(game.u8string()));
         c.writeRomByte(0,0x0A);
         for(int bank=0;bank<4;bank++){
             c.writeRomByte(0x4000,bank);
@@ -54,14 +52,14 @@ int main(){
         assert(c.saveBattery());
     }
     auto volatile_game=dir/"Volatile.gb"; rom(volatile_game,0x12);
-    {Cartridge c; assert(c.loadFromFile(volatile_game.string()));
+    {Cartridge c; assert(c.loadFromFile(volatile_game.u8string()));
      c.writeRomByte(0,10); c.writeRamByte(0xA000,55); assert(c.saveBattery());}
     assert(!fs::exists(dir/"Volatile.sav"));
     // Never overwrite a truncated or oversized existing save.
     for(int size : {7,32769}){
         std::vector<char> bad(size,42);
         {std::ofstream f(save,std::ios::binary|std::ios::trunc); f.write(bad.data(),bad.size());}
-        {Cartridge c; assert(!c.loadFromFile(game.string())); assert(c.saveBattery());}
+        {Cartridge c; assert(!c.loadFromFile(game.u8string())); assert(c.saveBattery());}
         assert(read(save)==bad);
     }
     // Direct ROM+RAM battery cartridges need no RAM-enable command.

@@ -5,7 +5,14 @@
 #include <filesystem>
 #include <cerrno>
 #include <cstring>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 #include <cstdio>
 
 bool Cartridge::loadFromFile(const std::string& filepath){
@@ -18,7 +25,7 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     has_ram = has_battery = ram_enabled = false;
     type = ROM_ONLY;
     title.clear();
-    std::ifstream file(filepath, std::ios::binary);
+    std::ifstream file(std::filesystem::u8path(filepath), std::ios::binary);
     if(!file.is_open()){
         std::cerr << "Failed to open ROM: " << filepath << std::endl;
         return false;
@@ -105,12 +112,12 @@ bool Cartridge::loadFromFile(const std::string& filepath){
     rumble_active = false;
     ram_enabled = type == ROM_RAM || type == ROM_RAM_BATTERY;
     std::error_code path_error;
-    auto rom_path = std::filesystem::absolute(filepath, path_error);
+    auto rom_path = std::filesystem::absolute(std::filesystem::u8path(filepath), path_error);
     if(path_error){ std::cerr << "Cannot resolve ROM path: " << path_error.message() << '\n'; return false; }
     auto battery_path = rom_path;
     battery_path.replace_extension(".sav");
     if(battery_path == rom_path) battery_path += ".sav";
-    save_path = battery_path.string();
+    save_path = battery_path.u8string();
     if(!loadBattery()) return false;
 
     
@@ -300,19 +307,19 @@ Cartridge::~Cartridge(){
 bool Cartridge::loadBattery(){
     if(!has_battery || ram_data.empty()) return true;
     std::error_code error;
-    bool exists = std::filesystem::exists(save_path, error);
+    bool exists = std::filesystem::exists(std::filesystem::u8path(save_path), error);
     if(error){
         std::cerr << "Cannot inspect save " << save_path << ": " << error.message() << '\n';
         return false;
     }
     if(exists){
-        auto size = std::filesystem::file_size(save_path, error);
+        auto size = std::filesystem::file_size(std::filesystem::u8path(save_path), error);
         if(error || size != ram_data.size()){
             std::cerr << "Cannot load save " << save_path << ": expected "
                       << ram_data.size() << " bytes. Existing save left unchanged.\n";
             return false;
         }
-        std::ifstream input(save_path, std::ios::binary);
+        std::ifstream input(std::filesystem::u8path(save_path), std::ios::binary);
         if(!input.read(reinterpret_cast<char*>(ram_data.data()), ram_data.size())){
             std::cerr << "Cannot read save: " << save_path << '\n';
             return false;
@@ -327,6 +334,34 @@ bool Cartridge::saveBattery(){
     if(!save_ready || !ram_dirty) return true;
     // Unique temporary file in the same directory: a failed write never truncates
     // the previous save, and rename replaces it only after the full write succeeds.
+#ifdef _WIN32
+    auto destination = std::filesystem::u8path(save_path);
+    std::filesystem::path temporary;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    for(unsigned attempt = 0; attempt < 100; ++attempt){
+        temporary = destination;
+        temporary += L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(attempt);
+        file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+        if(file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) break;
+    }
+    if(file == INVALID_HANDLE_VALUE){
+        std::cerr << "Cannot create battery save: " << save_path << " (Windows error " << GetLastError() << ")\n";
+        return false;
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(file, ram_data.data(), static_cast<DWORD>(ram_data.size()), &written, nullptr)
+              && written == ram_data.size();
+    if(ok && !FlushFileBuffers(file)) ok = false;
+    if(!CloseHandle(file)) ok = false;
+    if(ok && !MoveFileExW(temporary.c_str(), destination.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = false;
+    if(!ok){
+        std::cerr << "Failed to write battery save: " << save_path << ". Previous save left unchanged.\n";
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+#else
     std::string pattern = save_path + ".tmp.XXXXXX";
     std::vector<char> name(pattern.begin(), pattern.end());
     name.push_back('\0');
@@ -351,6 +386,7 @@ bool Cartridge::saveBattery(){
         std::remove(name.data());
         return false;
     }
+#endif
     ram_dirty = false;
     return true;
 }

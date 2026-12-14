@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <iostream>
-#include <unistd.h>
+#include "TestTempDirectory.h"
 namespace fs=std::filesystem;
 fs::path makeROM(const fs::path& dir,int type,int banks,int ram,const std::string& name){
     std::vector<char> data(static_cast<size_t>(banks)*16384);
@@ -20,10 +20,10 @@ fs::path makeROM(const fs::path& dir,int type,int banks,int ram,const std::strin
 }
 int bank(Cartridge& c,int address){return c.readRomByte(address)|(c.readRomByte(address+1)<<8);}
 int main(){
-    char tmp[]="/tmp/gb-banking-XXXXXX";assert(mkdtemp(tmp));fs::path dir(tmp);
+    fs::path dir=testTempDirectory("gb-banking-");
     for(int type : {1,2,3}){
         auto path=makeROM(dir,type,128,type==1?0:2,"mbc1-"+std::to_string(type));
-        Cartridge c;assert(c.loadFromFile(path.string()));
+        Cartridge c;assert(c.loadFromFile(path.u8string()));
         assert(bank(c,0)==0 && bank(c,0x4000)==1);
         for(int upper=0;upper<4;++upper){
             c.writeRomByte(0x4000,upper);
@@ -35,7 +35,7 @@ int main(){
             assert(bank(c,0)==upper*32 && bank(c,0x4000)==upper*32+31);
             c.writeRomByte(0x6000,0);assert(bank(c,0)==0);
         }
-        assert(c.loadFromFile(path.string())); // All bank registers reset on reload.
+        assert(c.loadFromFile(path.u8string())); // All bank registers reset on reload.
         assert(bank(c,0)==0 && bank(c,0x4000)==1);
     }
     auto m1=makeROM(dir,3,32,3,"mbc1-ram");
@@ -60,7 +60,7 @@ int main(){
     for(int type : {5,6}){
         auto path=makeROM(dir,type,16,0,"mbc2-"+std::to_string(type));
         {
-            Cartridge c;assert(c.loadFromFile(path.string()));assert(c.getRamSize()==512 && c.hasRam());
+            Cartridge c;assert(c.loadFromFile(path.u8string()));assert(c.getRamSize()==512 && c.hasRam());
             c.writeRomByte(0x0100,0);assert(bank(c,0x4000)==1 && !c.isRamEnabled());
             c.writeRomByte(0x2100,0xF7);assert(bank(c,0x4000)==7);
             c.writeRomByte(0x2000,0x0A);assert(c.isRamEnabled() && bank(c,0x4000)==7);
@@ -72,7 +72,7 @@ int main(){
         }
         auto save=path;save.replace_extension(".sav");
         if(type==6){
-            assert(fs::file_size(save)==512);Cartridge c;assert(c.loadFromFile(path.string()));
+            assert(fs::file_size(save)==512);Cartridge c;assert(c.loadFromFile(path.u8string()));
             c.writeRomByte(0,10);assert(c.readRamByte(0xA000)==0xFB && c.readRamByte(0xBFFF)==0xF5);
         }else assert(!fs::exists(save));
     }
@@ -113,7 +113,7 @@ int main(){
      c.writeRamByte(0xA000,88);assert(c.readRamByte(0xA800)==88);}
     {
         auto path=makeROM(dir,1,2,0,"truncated");fs::resize_file(path,0x150);
-        Cartridge c;assert(!c.loadFromFile(path.string()));assert(c.readRomByte(0x3FFF)==255);
+        Cartridge c;assert(!c.loadFromFile(path.u8string()));assert(c.readRomByte(0x3FFF)==255);
         assert(!c.loadFromFile(makeROM(dir,0x0B,2,0,"unsupported").string()));
     }
     fs::remove_all(dir);

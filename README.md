@@ -63,7 +63,38 @@ A C++ Game Boy emulator with instruction-level CPU timing, graphics, audio, cont
 
 ## Building
 
-### Requirements
+### Windows desktop build (Visual Studio)
+
+Install Visual Studio 2022 (Community or Build Tools) with **Desktop development with C++**, including the Windows SDK and C++ CMake tools. Install Git for Windows as well. Open **Developer PowerShell for VS 2022** in this repository's Windows folder (not the WSL terminal), then run:
+
+```powershell
+cmake -S . -B build/windows -G "Visual Studio 17 2022" -A x64 -DGB_FETCH_SDL=ON
+cmake --build build/windows --config Release --parallel
+ctest --test-dir build/windows -C Release --output-on-failure
+cmake --install build/windows --config Release --prefix dist/GameBoyEmulator
+```
+
+The first configure downloads SDL 3.2.10 from its official repository; internet access is required. The build uses SDL's [CMake integration](https://wiki.libsdl.org/SDL3/README-cmake) and [Windows entry point](https://wiki.libsdl.org/SDL3/README-windows).
+
+Double-click **`dist/GameBoyEmulator/emulator.exe`**, then choose a `.gb` ROM in the file picker. Cancel closes the app. You can also drag a ROM onto the executable or pass its path as a command-line argument. Keep `SDL3.dll` beside `emulator.exe`; distribute the whole folder, including the licenses. The default build embeds the MSVC runtime. ROMs and saves are not packaged.
+
+Battery saves remain beside the selected ROM, so keep ROMs in a writable folder. Windows file paths with spaces and Unicode characters are supported. Errors appear in a dialog for the Windows graphical executable. For command-line diagnostics or automated runs, use `build/windows/Release/emulator-headless.exe` with `--headless` and an explicit ROM path.
+
+The **Windows build** GitHub Actions workflow builds, tests, and uploads a `GameBoyEmulator-Windows-x64` artifact on pushes and pull requests. Once the workflow succeeds, download its artifact from the Actions page and extract it before launching. This workflow does not publish a release.
+
+### CMake on Linux / headless builds
+
+With CMake 3.24+ and SDL3 development files installed:
+
+```bash
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DGB_FETCH_SDL=OFF
+cmake --build build/linux --parallel
+ctest --test-dir build/linux --output-on-failure
+```
+
+Use `-DGB_BUILD_GUI=OFF` to build without SDL. The original Makefile commands below are still supported. Graphical launches without a ROM now open a file picker; headless launches require a ROM or `--test-pattern`.
+
+### Linux/WSL requirements
 - C++17 compiler and Make
 - Linux/WSL; a working graphical session (such as WSLg) for the window
 - SDL3 development files and pkg-config for the graphical build
