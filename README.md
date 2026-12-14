@@ -1,4 +1,4 @@
-# Game Boy Emulator
+# Game Joy: A Game Boy Emulator in C++
 
 A C++ Game Boy emulator with instruction-level CPU timing, graphics, audio, controls, and battery saves. Hardware timing is still being refined.
 
